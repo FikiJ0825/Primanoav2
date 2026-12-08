@@ -202,7 +202,7 @@
             <span class="topbar-divider" aria-hidden="true"></span>
             <div class="admin-profile">
                 <div class="admin-avatar">A</div>
-                <div class="admin-copy"><strong>Administrator</strong><small>Administrator</small></div>
+                <div class="admin-copy"><strong>Admin</strong><small>Administrator</small></div>
             </div>
         </div>
     </header>
@@ -276,8 +276,8 @@
         {% if top_three %}
         <div class="podium-grid">
             {% for item in top_three %}
-            <article class="podium-card rank-{{ loop.index }}">
-                <div class="medal">{% if loop.index == 1 %}♛{% elif loop.index == 2 %}♜{% else %}♟{% endif %}</div>
+            <article class="podium-card {% if item.best_rank == 1 %}rank-1{% elif item.best_rank == 2 %}rank-2{% elif item.best_rank == 3 %}rank-3{% endif %}">
+                <div class="medal">{% if item.best_rank == 1 %}♛{% elif item.best_rank == 2 %}♜{% else %}♟{% endif %}</div>
                 <div class="podium-rank">PERINGKAT {{ item.best_rank }}</div>
                 <div class="podium-name">{{ item.full_name }}</div>
                 <div class="podium-meta">{{ item.employee_number }}{% if item.position %} · {{ item.position }}{% endif %}</div>
@@ -287,7 +287,7 @@
             {% endfor %}
         </div>
         {% else %}
-        <div class="empty-state"><div class="empty-icon">🏆</div><h4>Belum Ada Pegawai yang Memenuhi Syarat Top 3</h4><p>Top 3 hanya menampilkan pegawai dengan total keterlambatan 0 menit dan penilaian berstatus approved. Pastikan data keterlambatan sudah diinput oleh Kasubbag.</p></div>
+        <div class="empty-state"><div class="empty-icon">🏆</div><h4>Belum Ada Pegawai yang Memenuhi Syarat Top 3</h4><p>Top 3 hanya menampilkan pegawai dengan penilaian approved dan total keterlambatan 0 menit. Data keterlambatan yang kosong tidak dianggap 0 menit. Pastikan Kasubbag sudah mengirimkan data keterlambatan.</p></div>
         {% endif %}
     </section>
 
@@ -315,13 +315,13 @@
                     <td class="number-cell">{{ '%.2f'|format(item.total_deduction) }}</td>
                     <td class="score-cell">{{ '%.2f'|format(item.final_score) }}</td>
                     <td class="number-cell">{% if item.late_minutes is not none %}{{ item.late_minutes }} menit{% else %}Belum diinput{% endif %}</td>
-                    <td>{% if item.best_employee_eligible %}<span class="section-tag">Memenuhi syarat</span>{% elif item.late_minutes is none %}<span class="section-tag">Belum dinilai</span>{% else %}<span class="section-tag">Tidak memenuhi</span>{% endif %}</td>
+                    <td>{% if item.best_employee_eligible %}<span class="section-tag">Memenuhi syarat</span>{% elif item.late_minutes is none %}<span class="section-tag">Belum diinput</span>{% else %}<span class="section-tag">Tidak memenuhi</span>{% endif %}</td>
                 </tr>
                 {% endfor %}
                 </tbody>
             </table>
         </div>
-        <div class="table-footnote"><span>ⓘ</span> Jika dua pegawai memperoleh nilai akhir yang sama, keduanya mendapatkan peringkat yang sama. Keterlambatan 0 menit memenuhi syarat Top 3; keterlambatan di atas 0 menit tidak memenuhi syarat. Geser tabel ke samping pada layar kecil.</div>
+        <div class="table-footnote"><span>ⓘ</span> Jika dua pegawai memperoleh nilai akhir yang sama, keduanya mendapatkan peringkat yang sama. Top 3 hanya untuk pegawai dengan keterlambatan 0 menit. Keterlambatan di atas 0 menit tidak memenuhi syarat; data yang belum diinput juga belum dianggap memenuhi syarat. Geser tabel ke samping pada layar kecil.</div>
         {% else %}
         <div class="empty-state"><div class="empty-icon">▤</div><h4>Belum Ada Data Peringkat</h4><p>Belum ada penilaian yang dapat dirangking untuk periode ini. Pilih periode lain atau pastikan penilaian telah disetujui Admin.</p></div>
         {% endif %}
