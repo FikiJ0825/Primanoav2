@@ -4,6 +4,8 @@ import math
 from io import BytesIO
 from datetime import timedelta, date, datetime, timezone
 from functools import wraps
+import tempfile
+
 
 from flask import (
     Flask, render_template, request, redirect,
@@ -15,6 +17,7 @@ from supabase import create_client
 from flask_session import Session
 from cachelib.file import FileSystemCache
 
+cache_path = os.path.join(tempfile.gettempdir(), "flask_session")
 
 # =========================================
 # 1. KONFIGURASI
@@ -35,7 +38,7 @@ app.config.update(
     SECRET_KEY=FLASK_SECRET_KEY,
     SESSION_TYPE="cachelib",
     SESSION_CACHELIB=FileSystemCache(
-        cache_dir="flask_session",
+        cache_dir=cache_path,
         threshold=500
     ),
     SESSION_SERIALIZATION_FORMAT="json",
@@ -1357,29 +1360,23 @@ def kasubbag_assessment_form(assessment_id):
                 flash("Penilaian sudah tidak berstatus draft sehingga tidak dapat diubah.", "error")
                 return redirect(url_for("kasubbag_dashboard"))
 
-            # Simpan input keterlambatan pada header penilaian.
-            # Pemeriksaan ini membedakan angka 0 yang valid dari nilai kosong.
-            late_minutes_raw = request.form.get("late_minutes", "").strip()
-            if late_minutes_raw == "":
+            # Baca dan validasi total keterlambatan. Nilai 0 adalah input sah.
+            late_minutes_text = request.form.get("late_minutes", "").strip()
+            if not late_minutes_text:
                 raise ValueError("Total keterlambatan wajib diisi. Masukkan 0 jika tidak terlambat.")
             try:
-                late_minutes = int(late_minutes_raw)
-            except (TypeError, ValueError):
-                raise ValueError("Total keterlambatan harus berupa bilangan bulat dalam satuan menit.")
-            if late_minutes < 0:
-                raise ValueError("Total keterlambatan tidak boleh negatif.")
+                late_minutes_number = float(late_minutes_text)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Total keterlambatan harus berupa angka bulat.") from exc
 
-            # RPC membatasi perubahan hanya untuk role Kasubbag,
-            # penilaian yang masih draft, dan bagian Kasubbag yang belum dikirim.
-            late_update_result = g.supabase.rpc(
-                "save_assessment_late_minutes",
-                {
-                    "p_assessment_id": assessment_id,
-                    "p_late_minutes": late_minutes,
-                },
-            ).execute()
-            if late_update_result.data is not True:
-                raise RuntimeError("Nilai keterlambatan belum berhasil disimpan ke data penilaian.")
+            if (
+                not math.isfinite(late_minutes_number)
+                or late_minutes_number < 0
+                or not late_minutes_number.is_integer()
+            ):
+                raise ValueError("Total keterlambatan harus berupa bilangan bulat minimal 0 menit.")
+
+            late_minutes = int(late_minutes_number)
 
             pending_payloads = []
             for indicator in indicators:
@@ -1415,6 +1412,16 @@ def kasubbag_assessment_form(assessment_id):
                     )
                 else:
                     g.supabase.table("assessment_scores").insert(payload).execute()
+
+            # Simpan keterlambatan melalui RPC SECURITY DEFINER agar tidak
+            # bergantung pada izin UPDATE langsung tabel assessments bagi Kasubbag.
+            g.supabase.rpc(
+                "save_assessment_late_minutes",
+                {
+                    "p_assessment_id": assessment_id,
+                    "p_late_minutes": late_minutes,
+                },
+            ).execute()
 
             section_update = (
                 g.supabase.table("assessment_sections")
@@ -2826,34 +2833,11 @@ def _fetch_periods(sb):
 
 
 def _make_ranked_rows(assessments, employee_map):
-    """Bangun ranking umum dan kelayakan Top 3 tanpa mengubah nilai akhir.
-
-    Aturan yang digunakan:
-    - Ranking umum tetap diurutkan berdasarkan final_score tertinggi.
-    - Keterlambatan tidak mengurangi nilai dan tidak mengubah ranking umum.
-    - Top 3 hanya diisi pegawai dengan late_minutes tepat 0.
-    - Nilai keterlambatan yang belum diinput (NULL) tidak dianggap 0.
-    - Nilai yang sama memperoleh peringkat yang sama.
-    """
     rows = []
     for item in assessments:
         if item.get("final_score") is None:
             continue
-
         employee = employee_map.get(item["employee_id"], {})
-        raw_late_minutes = item.get("late_minutes")
-
-        # Normalisasi nilai dari PostgreSQL; angka 0 tetap valid dan tidak
-        # tertukar dengan None/kosong. Kolom database normalnya bertipe integer.
-        late_minutes = None
-        if raw_late_minutes is not None and not isinstance(raw_late_minutes, bool):
-            try:
-                numeric_late_minutes = float(raw_late_minutes)
-                if numeric_late_minutes >= 0 and numeric_late_minutes.is_integer():
-                    late_minutes = int(numeric_late_minutes)
-            except (TypeError, ValueError, OverflowError):
-                late_minutes = None
-
         rows.append({
             "assessment_id": item["id"],
             "period_id": item["period_id"],
@@ -2864,12 +2848,8 @@ def _make_ranked_rows(assessments, employee_map):
             "performance_score": float(item.get("performance_score") or 0),
             "total_deduction": float(item.get("total_deduction") or 0),
             "final_score": float(item["final_score"]),
-            "late_minutes": late_minutes,
-            "best_employee_eligible": late_minutes == 0,
-            "best_rank": None,
         })
 
-    # Ranking umum: murni berdasarkan nilai akhir, tanpa faktor keterlambatan.
     rows.sort(key=lambda item: (-item["final_score"], item["full_name"].casefold()))
     previous_score = None
     previous_rank = 0
@@ -2879,19 +2859,6 @@ def _make_ranked_rows(assessments, employee_map):
             previous_rank = index
         row["rank"] = previous_rank
         previous_score = score_value
-
-    # Ranking khusus Top 3 dibuat dari pegawai yang memenuhi syarat (0 menit).
-    # Pegawai yang terlambat tetap ada di ranking umum, tetapi tidak masuk podium.
-    eligible_rows = [row for row in rows if row["best_employee_eligible"]]
-    previous_score = None
-    previous_best_rank = 0
-    for index, row in enumerate(eligible_rows, start=1):
-        score_value = round(row["final_score"], 2)
-        if previous_score is None or score_value != previous_score:
-            previous_best_rank = index
-        row["best_rank"] = previous_best_rank
-        previous_score = score_value
-
     return rows
 
 
@@ -2906,7 +2873,7 @@ def _get_ranking_context(sb, selected_period=""):
 
     query = (
         sb.table("assessments")
-        .select("id, employee_id, period_id, performance_score, total_deduction, final_score, late_minutes, status")
+        .select("id, employee_id, period_id, performance_score, total_deduction, final_score, status")
         .eq("status", "approved")
     )
     if selected_period:
@@ -2928,10 +2895,7 @@ def _get_ranking_context(sb, selected_period=""):
         employee_map = {item["id"]: item for item in (employee_result.data or [])}
 
     rows = _make_ranked_rows(assessments, employee_map)
-    top_three = [
-        item for item in rows
-        if item["best_employee_eligible"] and item["best_rank"] is not None and item["best_rank"] <= 3
-    ]
+    top_three = [item for item in rows if item["rank"] <= 3]
     selected_period_data = next(
         (item for item in periods if str(item["id"]) == selected_period), {}
     )
@@ -3315,17 +3279,10 @@ def admin_ranking_export_excel():
     try:
         context = _get_ranking_context(g.supabase, request.args.get("period_id", "").strip())
         period_name = context["selected_period_data"].get("period_name", "Semua Periode")
-        headers = [
-            "Peringkat Umum", "NIP", "Nama Pegawai", "Jabatan",
-            "Nilai Kinerja", "Total Potongan", "Nilai Akhir",
-            "Keterlambatan (Menit)", "Kelayakan Top 3",
-        ]
+        headers = ["Peringkat", "NIP", "Nama Pegawai", "Jabatan", "Nilai Kinerja", "Total Potongan", "Nilai Akhir"]
         rows = [[
             item["rank"], item["employee_number"], item["full_name"], item["position"],
             item["performance_score"], item["total_deduction"], item["final_score"],
-            item["late_minutes"] if item["late_minutes"] is not None else "Belum diinput",
-            ("Memenuhi syarat" if item["best_employee_eligible"] else
-             "Belum diinput" if item["late_minutes"] is None else "Tidak memenuhi"),
         ] for item in context["ranking_rows"]]
         return _excel_response(
             "PERANGKINGAN KINERJA PEGAWAI",
@@ -3344,25 +3301,16 @@ def admin_ranking_export_pdf():
     try:
         context = _get_ranking_context(g.supabase, request.args.get("period_id", "").strip())
         period_name = context["selected_period_data"].get("period_name", "Semua Periode")
-        headers = [
-            "Peringkat Umum", "NIP", "Nama Pegawai", "Jabatan",
-            "Nilai Kinerja", "Total Potongan", "Nilai Akhir",
-            "Keterlambatan (Menit)", "Kelayakan Top 3",
-        ]
+        headers = ["Peringkat", "NIP", "Nama Pegawai", "Jabatan", "Nilai Kinerja", "Total Potongan", "Nilai Akhir"]
         rows = [[
             item["rank"], item["employee_number"], item["full_name"], item["position"],
             f"{item['performance_score']:.2f}", f"{item['total_deduction']:.2f}", f"{item['final_score']:.2f}",
-            item["late_minutes"] if item["late_minutes"] is not None else "Belum diinput",
-            ("Memenuhi syarat" if item["best_employee_eligible"] else
-             "Belum diinput" if item["late_minutes"] is None else "Tidak memenuhi"),
         ] for item in context["ranking_rows"]]
         return _pdf_response(
             "PERANGKINGAN KINERJA PEGAWAI",
             f"BPS Kabupaten Konawe | Periode: {period_name} | Dicetak: {datetime.now().strftime('%d-%m-%Y %H:%M')}",
-            headers, rows, f"Perangkingan_{period_name.replace(' ', '_')}.pdf", wide=True,
-            notes=("Ranking umum ditentukan oleh nilai akhir; keterlambatan tidak mengurangi nilai atau mengubah ranking. "
-                   "Top 3 hanya untuk pegawai dengan keterlambatan 0 menit. Nilai kosong belum dianggap memenuhi syarat. "
-                   "Nilai yang sama memperoleh peringkat yang sama."),
+            headers, rows, f"Perangkingan_{period_name.replace(' ', '_')}.pdf", wide=False,
+            notes="Hanya penilaian berstatus approved yang masuk peringkat. Nilai yang sama memperoleh peringkat yang sama.",
         )
     except Exception as error:
         app.logger.exception("Gagal mengekspor perangkingan PDF")
