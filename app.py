@@ -4,6 +4,8 @@ import math
 from io import BytesIO
 from datetime import timedelta, date, datetime, timezone
 from functools import wraps
+import tempfile
+
 
 from flask import (
     Flask, render_template, request, redirect,
@@ -15,6 +17,7 @@ from supabase import create_client
 from flask_session import Session
 from cachelib.file import FileSystemCache
 
+cache_path = os.path.join(tempfile.gettempdir(), "flask_session")
 
 # =========================================
 # 1. KONFIGURASI
@@ -35,7 +38,7 @@ app.config.update(
     SECRET_KEY=FLASK_SECRET_KEY,
     SESSION_TYPE="cachelib",
     SESSION_CACHELIB=FileSystemCache(
-        cache_dir="flask_session",
+        cache_dir=cache_path,
         threshold=500
     ),
     SESSION_SERIALIZATION_FORMAT="json",
