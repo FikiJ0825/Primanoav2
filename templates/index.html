@@ -1,0 +1,100 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Penilaian Kinerja Pegawai</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: Arial, sans-serif;
+        }
+
+        body {
+            margin: 0;
+            background: #f1f5f9;
+            color: #172554;
+        }
+
+        header {
+            background: #08295c;
+            color: white;
+            padding: 25px 40px;
+        }
+
+        main {
+            max-width: 850px;
+            margin: 60px auto;
+            padding: 30px;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px #00000010;
+            text-align: center;
+        }
+
+        h1 {
+            color: #08295c;
+        }
+
+        button {
+            background: #f59e0b;
+            color: #172554;
+            padding: 12px 22px;
+            border: none;
+            border-radius: 7px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        #result {
+            margin-top: 20px;
+            text-align: left;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h2>BPS KABUPATEN KONAWE</h2>
+        <p>Sistem Informasi Penilaian Kinerja Pegawai</p>
+    </header>
+
+    <main>
+        <h1>Selamat Datang</h1>
+
+        <p>
+            Website Aplikasi Penilaian Kinerja Pegawai
+        </p>
+
+        <button onclick="testDatabase()">
+            Tes Koneksi Database
+        </button>
+
+        <div id="result"></div>
+    </main>
+
+    <script>
+        async function testDatabase() {
+            const result = document.getElementById("result");
+
+            result.textContent = "Menghubungkan ke database...";
+
+            try {
+                const response = await fetch("/test-database");
+                const data = await response.json();
+
+                result.textContent = JSON.stringify(data, null, 2);
+
+            } catch (error) {
+                result.textContent = "Terjadi kesalahan: " + error.message;
+            }
+        }
+    </script>
+
+</body>
+</html>
