@@ -2832,14 +2832,43 @@ def _fetch_periods(sb):
     return result.data or []
 
 
+def _normalize_late_minutes(value):
+    """Mengubah nilai keterlambatan database menjadi integer menit yang valid.
+
+    None/kosong tetap None; angka 0 dipertahankan sebagai nilai valid.
+    Nilai negatif, pecahan, boolean, atau format tidak valid tidak dianggap 0.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(numeric_value) or numeric_value < 0 or not numeric_value.is_integer():
+        return None
+    return int(numeric_value)
+
+
 def _make_ranked_rows(assessments, employee_map):
+    """Bangun ranking umum dan kelayakan Top 3 sesuai aturan PRIMANOA.
+
+    - Ranking umum diurutkan hanya berdasarkan nilai akhir tertinggi.
+    - Keterlambatan tidak mengurangi nilai dan tidak mengubah ranking umum.
+    - Kelayakan Top 3 hanya diberikan jika late_minutes tersimpan tepat 0.
+    - NULL/kosong ditampilkan sebagai belum diinput, bukan dianggap 0.
+    - Nilai akhir yang sama memperoleh peringkat yang sama.
+    """
     rows = []
     for item in assessments:
         if item.get("final_score") is None:
             continue
+
         employee = employee_map.get(item["employee_id"], {})
+        late_minutes = _normalize_late_minutes(item.get("late_minutes"))
+
         rows.append({
             "assessment_id": item["id"],
+            "employee_id": item["employee_id"],
             "period_id": item["period_id"],
             "employee_number": employee.get("employee_number", "-"),
             "full_name": employee.get("full_name", "Nama tidak tersedia"),
@@ -2848,8 +2877,12 @@ def _make_ranked_rows(assessments, employee_map):
             "performance_score": float(item.get("performance_score") or 0),
             "total_deduction": float(item.get("total_deduction") or 0),
             "final_score": float(item["final_score"]),
+            "late_minutes": late_minutes,
+            "best_employee_eligible": late_minutes == 0,
+            "best_rank": None,
         })
 
+    # Ranking umum tidak memakai faktor keterlambatan.
     rows.sort(key=lambda item: (-item["final_score"], item["full_name"].casefold()))
     previous_score = None
     previous_rank = 0
@@ -2859,6 +2892,18 @@ def _make_ranked_rows(assessments, employee_map):
             previous_rank = index
         row["rank"] = previous_rank
         previous_score = score_value
+
+    # Ranking Top 3 dihitung terpisah hanya dari pegawai dengan 0 menit.
+    eligible_rows = [row for row in rows if row["best_employee_eligible"]]
+    previous_best_score = None
+    previous_best_rank = 0
+    for index, row in enumerate(eligible_rows, start=1):
+        score_value = round(row["final_score"], 2)
+        if previous_best_score is None or score_value != previous_best_score:
+            previous_best_rank = index
+        row["best_rank"] = previous_best_rank
+        previous_best_score = score_value
+
     return rows
 
 
@@ -2873,7 +2918,7 @@ def _get_ranking_context(sb, selected_period=""):
 
     query = (
         sb.table("assessments")
-        .select("id, employee_id, period_id, performance_score, total_deduction, final_score, status")
+        .select("id, employee_id, period_id, performance_score, total_deduction, final_score, late_minutes, status")
         .eq("status", "approved")
     )
     if selected_period:
@@ -2883,19 +2928,71 @@ def _get_ranking_context(sb, selected_period=""):
 
     assessment_result = query.execute()
     assessments = assessment_result.data or []
-    employee_ids = list({item["employee_id"] for item in assessments})
-    employee_map = {}
-    if employee_ids:
-        employee_result = (
-            sb.table("employees")
-            .select("id, employee_number, full_name, position, department")
-            .in_("id", employee_ids)
-            .execute()
-        )
-        employee_map = {item["id"]: item for item in (employee_result.data or [])}
+
+    # Data pegawai dimuat lengkap untuk kebutuhan daftar pemilihan.
+    employee_result = (
+        sb.table("employees")
+        .select("id, employee_number, full_name, position, department")
+        .order("full_name")
+        .execute()
+    )
+    employee_records = employee_result.data or []
+    employee_map = {item["id"]: item for item in employee_records}
 
     rows = _make_ranked_rows(assessments, employee_map)
-    top_three = [item for item in rows if item["rank"] <= 3]
+    ranking_by_employee = {str(item["employee_id"]): item for item in rows}
+
+    # Pilihan tersimpan per periode akan dicentang kembali saat halaman dibuka.
+    selected_ids = set()
+    if selected_period:
+        selection_result = (
+            sb.table("top3_selections")
+            .select("employee_id")
+            .eq("period_id", selected_period)
+            .execute()
+        )
+        selected_ids = {
+            str(item["employee_id"])
+            for item in (selection_result.data or [])
+        }
+
+    all_employees = []
+    for employee in employee_records:
+        ranked = ranking_by_employee.get(str(employee["id"]))
+        can_select = bool(ranked and ranked["best_employee_eligible"])
+        all_employees.append({
+            "employee_id": employee["id"],
+            "employee_number": employee.get("employee_number") or "-",
+            "full_name": employee.get("full_name") or "Nama tidak tersedia",
+            "position": employee.get("position") or "-",
+            "final_score": ranked["final_score"] if ranked else None,
+            "rank": ranked["rank"] if ranked else None,
+            "late_minutes": ranked["late_minutes"] if ranked else None,
+            "can_select_top3": can_select,
+            "is_selected_top3": can_select and str(employee["id"]) in selected_ids,
+            "selection_note": (
+                "Memenuhi syarat" if can_select else
+                "Belum ada penilaian disetujui" if not ranked else
+                "Belum diinput" if ranked["late_minutes"] is None else
+                "Tidak memenuhi syarat keterlambatan"
+            ),
+        })
+
+    # Nilai akhir menentukan urutan tampilan tiga pegawai yang telah dikirim.
+    top_three = [
+        item for item in rows
+        if str(item["employee_id"]) in selected_ids and item["best_employee_eligible"]
+    ]
+    top_three.sort(key=lambda item: (-item["final_score"], item["full_name"].casefold()))
+    previous_score = None
+    previous_position = 0
+    for index, item in enumerate(top_three, start=1):
+        score_value = round(item["final_score"], 2)
+        if previous_score is None or score_value != previous_score:
+            previous_position = index
+        item["top3_position"] = previous_position
+        previous_score = score_value
+
     selected_period_data = next(
         (item for item in periods if str(item["id"]) == selected_period), {}
     )
@@ -2904,7 +3001,9 @@ def _get_ranking_context(sb, selected_period=""):
         "selected_period": selected_period,
         "selected_period_data": selected_period_data,
         "ranking_rows": rows,
+        "all_employees": all_employees,
         "top_three": top_three,
+        "selected_top3_ids": selected_ids,
         "approved_count": len(rows),
     }
 
@@ -3256,10 +3355,42 @@ def _recap_export_rows(recap_data):
     return headers, rows
 
 
-@app.route("/admin/perangkingan")
+@app.route("/admin/perangkingan", methods=["GET", "POST"])
 @admin_required
 def admin_ranking():
-    """Peringkat pegawai per periode, hanya penilaian approved."""
+    """Tampilkan ranking dan simpan tepat tiga pilihan Top 3 per periode."""
+    if request.method == "POST":
+        selected_period = request.form.get("period_id", "").strip()
+        selected_employee_ids = list(dict.fromkeys(
+            value.strip()
+            for value in request.form.getlist("top3_employee_ids")
+            if value and value.strip()
+        ))
+
+        if not selected_period:
+            flash("Pilih periode penilaian terlebih dahulu.", "error")
+            return redirect(url_for("admin_ranking"))
+
+        if len(selected_employee_ids) != 3:
+            flash("Pilih tepat 3 pegawai yang memenuhi syarat untuk Top 3.", "warning")
+            return redirect(url_for("admin_ranking", period_id=selected_period))
+
+        try:
+            # Fungsi RPC memvalidasi role Admin, periode, status approved,
+            # keterlambatan tepat 0 menit, dan jumlah pilihan tepat tiga.
+            g.supabase.rpc("save_top3_selections", {
+                "p_period_id": selected_period,
+                "p_employee_ids": selected_employee_ids,
+            }).execute()
+            flash("Pilihan Top 3 berhasil dikirim dan disimpan untuk periode ini.", "success")
+        except Exception:
+            app.logger.exception("Gagal menyimpan pilihan Top 3")
+            flash(
+                "Pilihan Top 3 belum berhasil disimpan. Pastikan skrip SQL Top 3 sudah dijalankan di Supabase dan sesi Admin masih aktif.",
+                "error",
+            )
+        return redirect(url_for("admin_ranking", period_id=selected_period), code=303)
+
     selected_period = request.args.get("period_id", "").strip()
     try:
         context = _get_ranking_context(g.supabase, selected_period)
@@ -3269,7 +3400,10 @@ def admin_ranking():
         return redirect(url_for("admin_ranking"))
     except Exception:
         app.logger.exception("Gagal memuat perangkingan pegawai")
-        flash("Gagal memuat perangkingan. Periksa terminal Flask.", "error")
+        flash(
+            "Gagal memuat perangkingan. Pastikan tabel top3_selections sudah dibuat di Supabase.",
+            "error",
+        )
         return redirect(url_for("admin_dashboard"))
 
 
@@ -3279,10 +3413,17 @@ def admin_ranking_export_excel():
     try:
         context = _get_ranking_context(g.supabase, request.args.get("period_id", "").strip())
         period_name = context["selected_period_data"].get("period_name", "Semua Periode")
-        headers = ["Peringkat", "NIP", "Nama Pegawai", "Jabatan", "Nilai Kinerja", "Total Potongan", "Nilai Akhir"]
+        headers = [
+            "Peringkat Umum", "NIP", "Nama Pegawai", "Jabatan",
+            "Nilai Kinerja", "Total Potongan", "Nilai Akhir",
+            "Keterlambatan (Menit)", "Kelayakan Top 3",
+        ]
         rows = [[
             item["rank"], item["employee_number"], item["full_name"], item["position"],
             item["performance_score"], item["total_deduction"], item["final_score"],
+            item["late_minutes"] if item["late_minutes"] is not None else "Belum diinput",
+            ("Memenuhi syarat" if item["best_employee_eligible"] else
+             "Belum diinput" if item["late_minutes"] is None else "Tidak memenuhi"),
         ] for item in context["ranking_rows"]]
         return _excel_response(
             "PERANGKINGAN KINERJA PEGAWAI",
@@ -3301,10 +3442,17 @@ def admin_ranking_export_pdf():
     try:
         context = _get_ranking_context(g.supabase, request.args.get("period_id", "").strip())
         period_name = context["selected_period_data"].get("period_name", "Semua Periode")
-        headers = ["Peringkat", "NIP", "Nama Pegawai", "Jabatan", "Nilai Kinerja", "Total Potongan", "Nilai Akhir"]
+        headers = [
+            "Peringkat Umum", "NIP", "Nama Pegawai", "Jabatan",
+            "Nilai Kinerja", "Total Potongan", "Nilai Akhir",
+            "Keterlambatan (Menit)", "Kelayakan Top 3",
+        ]
         rows = [[
             item["rank"], item["employee_number"], item["full_name"], item["position"],
             f"{item['performance_score']:.2f}", f"{item['total_deduction']:.2f}", f"{item['final_score']:.2f}",
+            item["late_minutes"] if item["late_minutes"] is not None else "Belum diinput",
+            ("Memenuhi syarat" if item["best_employee_eligible"] else
+             "Belum diinput" if item["late_minutes"] is None else "Tidak memenuhi"),
         ] for item in context["ranking_rows"]]
         return _pdf_response(
             "PERANGKINGAN KINERJA PEGAWAI",
@@ -3470,10 +3618,10 @@ def _get_individual_report_context(sb, assessment_id):
 
 @app.route("/hasil", methods=["GET", "POST"])
 def hasil_pegawai():
-    """Portal publik untuk melihat hasil yang sudah disetujui berdasarkan NIP.
+    """Portal publik untuk melihat hasil approved dan status Top 3 berdasarkan NIP.
 
     Catatan: akses hanya berdasarkan NIP tidak memverifikasi identitas pemilik NIP.
-    Fungsi database hanya mengembalikan hasil berstatus approved.
+    Fungsi database membatasi hasil yang dikembalikan untuk NIP yang diminta.
     """
     if request.method == "GET":
         return render_template(
@@ -3481,6 +3629,7 @@ def hasil_pegawai():
             searched=False,
             employee=None,
             results=[],
+            top3_results=[],
         )
 
     employee_number = request.form.get("employee_number", "").strip()
@@ -3491,6 +3640,7 @@ def hasil_pegawai():
             searched=False,
             employee=None,
             results=[],
+            top3_results=[],
         ), 400
 
     if len(employee_number) > 50:
@@ -3500,12 +3650,12 @@ def hasil_pegawai():
             searched=False,
             employee=None,
             results=[],
+            top3_results=[],
         ), 400
 
     try:
-        # RPC berjalan memakai publishable key aplikasi. Akses publik dibatasi
-        # pada output fungsi SQL, bukan SELECT langsung ke tabel-tabel privat.
-        response = get_supabase().rpc(
+        sb = get_supabase()
+        response = sb.rpc(
             "get_public_employee_results",
             {"p_employee_number": employee_number},
         ).execute()
@@ -3518,15 +3668,28 @@ def hasil_pegawai():
                 searched=True,
                 employee=None,
                 results=[],
+                top3_results=[],
             )
 
         employee = payload.get("employee") or {}
         results = payload.get("results") or []
+        top3_results = []
+        try:
+            top3_response = sb.rpc(
+                "get_public_employee_top3",
+                {"p_employee_number": employee_number},
+            ).execute()
+            top3_results = top3_response.data or []
+        except Exception:
+            # Jangan gagalkan tampilan nilai jika fungsi status Top 3 belum dibuat.
+            app.logger.exception("Gagal mengambil status Top 3 pegawai")
+
         return render_template(
             "hasil_pegawai.html",
             searched=True,
             employee=employee,
             results=results,
+            top3_results=top3_results,
         )
 
     except Exception:
@@ -3540,7 +3703,9 @@ def hasil_pegawai():
             searched=True,
             employee=None,
             results=[],
+            top3_results=[],
         ), 503
+
 
 if __name__ == "__main__":
     app.run(

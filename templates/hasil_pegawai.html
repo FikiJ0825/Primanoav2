@@ -134,6 +134,23 @@
         .portal-footer a:hover { text-decoration:underline; }
         .footer-note { display:flex; align-items:center; gap:7px; }
         .footer-note svg { color:#288b66; }
+        /* Riwayat pilihan Top 3 dari Admin */
+        .employee-top3-history { margin:18px 0 20px; padding:18px; border:1px solid #f0dfb5; border-radius:14px; background:linear-gradient(135deg,#fffaf0,#fffdf8); }
+        .employee-top3-heading { display:flex; align-items:center; gap:12px; margin-bottom:13px; }
+        .employee-top3-heading > span { display:grid; flex:0 0 40px; place-items:center; width:40px; height:40px; border-radius:12px; background:#ffedbd; font-size:21px; }
+        .employee-top3-heading h3 { margin:0; color:#17365e; font-size:15px; }
+        .employee-top3-heading p { margin:4px 0 0; color:#718198; font-size:11px; line-height:1.5; }
+        .employee-top3-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:8px; }
+        .employee-top3-item { display:flex; align-items:center; gap:12px; min-width:0; padding:11px 12px; border:1px solid #f0e7d2; border-radius:10px; background:#fff; }
+        .employee-top3-rank { flex:0 0 auto; padding:6px 9px; border-radius:8px; background:#fff1cc; color:#8a5b08; font-size:10px; font-weight:800; white-space:nowrap; }
+        .employee-top3-item strong, .employee-top3-item small { display:block; }
+        .employee-top3-item strong { color:#263f5e; font-size:12px; }
+        .employee-top3-item small { margin-top:3px; color:#8290a2; font-size:10px; }
+        @media(max-width:560px) {
+            .employee-top3-history { padding:14px; }
+            .employee-top3-list { grid-template-columns:1fr; }
+        }
+
         @keyframes rise-in { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
         @media(max-width:800px) {
             .hero { grid-template-columns:1fr; padding:26px; }
@@ -258,6 +275,29 @@
             <span class="meta-chip">NIP <strong>{{ employee.employee_number }}</strong></span>
             {% if employee.department %}<span class="meta-chip">Unit kerja <strong>{{ employee.department }}</strong></span>{% endif %}
         </div>
+
+        {% if top3_results %}
+        <section class="employee-top3-history" aria-label="Status Top 3">
+            <div class="employee-top3-heading">
+                <span aria-hidden="true">🏆</span>
+                <div>
+                    <h3>Prestasi Perangkingan</h3>
+                    <p>Pegawai ini terpilih sebagai salah satu dari tiga pegawai Top 3 pada periode berikut.</p>
+                </div>
+            </div>
+            <div class="employee-top3-list">
+                {% for item in top3_results %}
+                <article class="employee-top3-item">
+                    <span class="employee-top3-rank">Peringkat {{ item.top3_rank }}</span>
+                    <div>
+                        <strong>{{ item.period_name }}</strong>
+                        <small>Nilai akhir {{ '%.2f'|format(item.final_score or 0) }}</small>
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+        </section>
+        {% endif %}
 
         {% if results %}
             {% for result in results %}

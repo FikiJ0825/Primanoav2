@@ -225,14 +225,10 @@
         <a href="{{ url_for('admin_periods') }}" class="ind-nav-link"><span class="ind-nav-icon">▣</span>Periode Penilaian</a>
         <a href="{{ url_for('admin_assessments') }}" class="ind-nav-link"><span class="ind-nav-icon">✓</span>Input Penilaian</a>
         <a href="{{ url_for('admin_rekapitulasi') }}" class="ind-nav-link"><span class="ind-nav-icon">▥</span>Rekapitulasi</a>
-        <a href="{{ url_for('admin_ranking') }}" class="ind-nav-link"><span class="ind-nav-icon">🏆</span>Perangkingan Kinerja</a>
+        <a href="{{ url_for('admin_ranking') }}" class="ind-nav-link"><span class="ind-nav-icon">★</span>Perangkingan Kinerja</a>
     </nav>
 
     <div class="ind-sidebar-bottom">
-        <div class="ind-help-card">
-            <span class="ind-help-mark">i</span>
-            <div class="ind-help-copy"><strong>Pusat Pengelolaan</strong><small>Atur indikator sebagai dasar penilaian pegawai.</small></div>
-        </div>
         <form method="POST" action="{{ url_for('admin_logout') }}">
             <button type="submit" class="ind-logout"><span>⇥</span>Logout</button>
         </form>
